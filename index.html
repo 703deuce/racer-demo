@@ -413,12 +413,12 @@ function showBest(){
 }
 showBest();
 function resetCar(c,s,lat){
-  var p=posAt(s,lat); c.x=p.x;c.z=p.z;c.y=p.y;c.heading=headingAt(s,lat); c.vx=0;c.vz=0;c.speed=0;c.s=s;c.lat=lat;c.lap=1;c.raceDist=0;c.finished=false;c.lapTimes=[];c.total=0;c.lapStart=0;c.crossed=false;c.offTrack=false;
+  var p=posAt(s,lat); c.x=p.x;c.z=p.z;c.y=p.y;c.heading=headingAt(s,lat); c.vx=0;c.vz=0;c.speed=0;c.s=s;c.lat=lat;c.lap=1;c.raceDist=0;c.finished=false;c.place=0;c.lapTimes=[];c.total=0;c.lapStart=0;c.crossed=false;c.offTrack=false;
 }
 function placeCars(){
   resetCar(player,-24,0);
   ais.forEach(function(c,i){ resetCar(c,aiCfg[i].s,aiCfg[i].lat); c.base=aiCfg[i].base; });
-  raceT=0; paused=false; $('pauseScreen').hidden=true;
+  raceT=0; paused=false; finishCount=0; $('pauseScreen').hidden=true;
 }
 function startRace(fromR){
   initAudio();
@@ -454,7 +454,10 @@ function progress(c){
   if(sp>T*0.85) sp=sp-T; // just before line = slightly negative
   return (c.lap-1)*T+sp;
 }
-function ranking(){ return allCars.slice().sort(function(a,b){return progress(b)-progress(a)}) }
+function ranking(){ return allCars.slice().sort(function(a,b){
+  if(a.finished&&b.finished) return a.place-b.place;
+  if(a.finished!==b.finished) return a.finished?-1:1;
+  return progress(b)-progress(a) }) }
 
 /* ---------- Physics ---------- */
 function stepPlayer(dt){
@@ -509,6 +512,7 @@ function crossLine(c,dt){
   // Cars start BEHIND the line (s close to T). The FIRST crossing of s=0 only
   // starts lap 1 (timer starts); each later crossing completes a lap.
   var s=c.s;
+  if(c.finished) return; // a finished car is never counted again
   if(!c.crossed){
     if(s>0&&s<T*0.08){ // just crossed the start/finish line forward
       if(c.lapStart===0 && raceT>0.5 && c.lapTimes.length===0){
@@ -533,8 +537,12 @@ function crossLine(c,dt){
     if(s>T*0.35&&s<T*0.75) c.crossed=false;
   }
 }
+var finishCount=0;
 function finishCar(c){
-  c.finished=true; c.total=raceT;
+  if(c.finished) return;
+  c.finished=true; c.total=raceT; c.place=++finishCount; // BT-10: real finishing order
+  if(c===player && state==='racing') showResults();     // BT-10: results the moment YOU finish
+  else if(state==='finished') renderResults();           // a rival crossing later updates the table live
 }
 function stepAI(c,dt){
   // racing line with lateral wobble; slow for curvature ahead
@@ -633,17 +641,21 @@ function updateHUD(){
 }
 function showResults(){
   state='finished';
-  var r=ranking(); var pos=r.indexOf(player)+1;
+  renderResults();
+  $('resultScreen').hidden=false;
+}
+function renderResults(){
+  var r=ranking(); var pos=player.place||(r.indexOf(player)+1);
   $('resultTitle').textContent='YOU FINISHED '+ord(pos).toUpperCase();
   $('resultSummary').textContent = pos===1?'🏆 Victory! You beat all three rivals.':(pos===2?'So close! One more lap of practice.':'Keep practising — '+ord(pos)+' of 4. Times below.');
   var rows=r.map(function(c,i){
     var name=c===player?'YOU':['RED RIVAL','YELLOW RIVAL','PURPLE RIVAL'][ais.indexOf(c)];
-    var lt=c.lapTimes; while(lt.length<LAPS) lt.push(null);
-    return '<tr><td>'+(i+1)+'. '+name+'</td><td>'+fmt(lt[0])+'</td><td>'+fmt(lt[1])+'</td><td>'+fmt(lt[2])+'</td><td>'+fmt(c.total)+'</td></tr>';
+    var lt=c.lapTimes.slice(); while(lt.length<LAPS) lt.push(null); // copy: never pad the real lap list
+    var total=c.finished?fmt(c.total):('racing · lap '+Math.min(c.lap,LAPS)+'/'+LAPS);
+    return '<tr><td>'+(i+1)+'. '+name+'</td><td>'+fmt(lt[0])+'</td><td>'+fmt(lt[1])+'</td><td>'+fmt(lt[2])+'</td><td>'+total+'</td></tr>';
   }).join('');
   $('resultRows').innerHTML=rows;
   $('bestLine').textContent=(bestStored?('Best lap on this device: '+fmt(bestStored)):'')+(player.lapTimes.length?(' · Your best this race: '+fmt(Math.min.apply(null,player.lapTimes))):'');
-  $('resultScreen').hidden=false;
 }
 
 /* ---------- Main loop ---------- */
@@ -664,8 +676,8 @@ function frame(now){
       stepPlayer(dt);
       ais.forEach(function(c){ stepAI(c,dt) });
       collideCars();
-      if(player.finished && ais.every(function(c){return c.finished})) showResults();
-      else if(player.finished){ /* keep driving cool-down until rivals finish */ }
+    } else {
+      raceT+=dt; ais.forEach(function(c){ if(!c.finished) stepAI(c,dt) }); collideCars();
     }
     allCars.forEach(syncMesh); updateCamera(dt); updateHUD();
   } else {
@@ -694,7 +706,6 @@ fastForward:function(sec){ // test-only: step the real physics without waiting f
   var dt=1/60, n=Math.round(sec/dt);
   for(var i=0;i<n && state==='racing';i++){
     raceT+=dt; stepPlayer(dt); ais.forEach(function(c){stepAI(c,dt)}); collideCars();
-    if(player.finished && ais.every(function(c){return c.finished})) showResults();
   }
   allCars.forEach(syncMesh); updateHUD();
 },
